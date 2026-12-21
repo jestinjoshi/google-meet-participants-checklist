@@ -1,43 +1,72 @@
-const root = document.querySelector('.crqnQb');
-const observerConfig = { attributes: false, childList: true, subtree: true };
-const participantData = {};
+const STORAGE_KEY = 'meet-participants';
 
-let isParticipantListObserverSet = false;
-
-const participantObserver = new MutationObserver(mutations => {
-    for (const mutation of mutations) {
-        const isParticipantRemoved = mutation.removedNodes.length && mutation.removedNodes[0].nodeName == 'DIV';
-        const isParticipantAdded = (mutation.addedNodes.length && mutation.addedNodes[0].nodeName == 'DIV') &&
-            (mutation.addedNodes[0].hasAttribute('role')) &&
-            (mutation.addedNodes[0].getAttribute('role') == 'listitem');
-        if (mutation.type == 'childList' && (isParticipantAdded || isParticipantRemoved)) {
-            addCheckBoxes()
+function loadParticipantData() {
+    try {
+        const storedData = JSON.parse(localStorage.getItem(STORAGE_KEY));
+        if (storedData && typeof storedData === 'object' && !Array.isArray(storedData)) {
+            return storedData;
         }
+    } catch (error) {
+        console.warn('Could not read Meet participant checklist state:', error);
     }
-})
 
-const rootObserver = new MutationObserver(mutations => {
-    for (const mutation of mutations) {
-        if (mutation.type === 'childList') {
-            const sidebar = document.querySelector('.R3Gmyc:not(.qdulke)')
-            if (sidebar) {
-                if (!isParticipantListObserverSet) {
-                    const participantContainer = document.querySelector('[aria-label="Participants"]');
-                    participantObserver?.observe(participantContainer, { childList: true, subtree: true });
-                    isParticipantListObserverSet = true;
-                    addCheckBoxes();
-                } else if (mutation.removedNodes.length && mutation.removedNodes[0].classList != undefined && mutation.removedNodes[0].classList.contains('checklist')) {
-                    addCheckBoxes();
-                }
-            }
-        }
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+    } catch (error) {
+        console.warn('Could not clear invalid Meet participant checklist state:', error);
     }
-})
-rootObserver.observe(root, observerConfig);
+    return {};
+}
+
+let participantData = loadParticipantData();
+let participantObserver = null;
+let observedParticipantContainer = null;
+let setupObserver = null;
+
+function initialize() {
+    setupObserver = new MutationObserver(setupParticipantObserver);
+    setupObserver.observe(document.documentElement, {
+        attributes: false,
+        childList: true,
+        subtree: true,
+    });
+
+    setupParticipantObserver();
+}
+
+function setupParticipantObserver() {
+    const participantContainer = document.querySelector('[aria-label="Participants"]');
+
+    if (!participantContainer) {
+        return;
+    }
+
+    if (participantContainer !== observedParticipantContainer) {
+        participantObserver?.disconnect();
+        participantObserver = new MutationObserver(addCheckBoxes);
+        participantObserver.observe(participantContainer, {
+            attributes: false,
+            childList: true,
+            subtree: true,
+        });
+        observedParticipantContainer = participantContainer;
+    }
+
+    addCheckBoxes();
+}
 
 function addCheckBoxes() {
     const participantsNL = document.querySelectorAll('[role="listitem"]');
     for (const participantN of participantsNL) {
+        if (participantN.children[0]?.classList.contains('checklist-wrapper')) {
+            continue;
+        }
+
+        const participantName = getParticipantName(participantN);
+        if (!participantName) {
+            continue;
+        }
+
         const checkbox = Object.assign(document.createElement('input'), {
             type: "checkbox",
             className: "checklist",
@@ -49,25 +78,52 @@ function addCheckBoxes() {
             className: 'checklist-wrapper',
         });
         checkNameWrap.appendChild(checkbox);
+        checkNameWrap.appendChild(participantN.firstElementChild);
+        participantN.prepend(checkNameWrap);
 
-        if (!participantN.children[0].classList.contains('checklist-wrapper')) {
-            checkNameWrap.appendChild(participantN.children[0]);
-            participantN.prepend(checkNameWrap);
-            const participantName = participantN.children[0].children[1].children[1].children[0].children[0].innerText;    //  Hacky method becuase the classes are dynamic but the structure is same
-            checkbox.setAttribute('data-participant', participantName);
-            const participantList = JSON.parse(localStorage.getItem('meet-participants'));
-            if (participantList && participantList[participantName]) {
-                checkbox.checked = true
-            }
-        }
+        checkbox.setAttribute('data-participant', participantName);
+        checkbox.checked = participantData[participantName] === true;
     }
 }
 
-function handleChecklist() {
-    participantData[this.getAttribute('data-participant')] = this.checked;
-    localStorage.setItem('meet-participants', JSON.stringify(participantData));
+function getParticipantName(participantElement) {
+    try {
+        const participantName = participantElement.children[0]?.children[1]?.children[1]?.children[0]?.children[0]?.innerText?.trim();
+        if (participantName) {
+            return participantName;
+        }
+    } catch (error) {
+        console.warn('Could not read participant name from Meet DOM:', error);
+    }
+
+    return participantElement.textContent?.trim() || null;
 }
 
-window.onunload = () => {
-    localStorage.removeItem('meet-participants');
+function handleChecklist() {
+    const participantName = this.getAttribute('data-participant');
+    if (!participantName) {
+        return;
+    }
+
+    participantData[participantName] = this.checked;
+
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(participantData));
+    } catch (error) {
+        console.warn('Could not save Meet participant checklist state:', error);
+    }
+}
+
+window.addEventListener('pagehide', () => {
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+    } catch (error) {
+        console.warn('Could not clear Meet participant checklist state:', error);
+    }
+});
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+} else {
+    initialize();
 }
